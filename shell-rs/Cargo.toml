@@ -1,0 +1,19 @@
+[package]
+name = "easy2paper-shell"
+version = "0.1.0"
+edition = "2021"
+description = "Portable WebView2 desktop shell for Easy2Paper"
+
+[[bin]]
+name = "Easy2Paper"
+path = "src/main.rs"
+
+[dependencies]
+tao = "0.30"
+wry = "0.47"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

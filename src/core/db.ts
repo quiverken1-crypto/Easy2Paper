@@ -38,6 +38,11 @@ export class PaperDB {
 
   public close(): void {
     try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // ignore
+    }
+    try {
       this.db.close();
     } catch {
       // ignore

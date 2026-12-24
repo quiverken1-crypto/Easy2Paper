@@ -129,7 +129,7 @@ export function formatCitation(paper: PaperRecord, style: CitationStyle): string
       return `@${paper.cite_key}`;
 
     case 'gbt7714': {
-      const auth = formatAuthorsForGBT(paper.authors, isZh);
+      const auth = formatAuthorsForGBT(paper.authors, isZh).replace(/\.$/, '');
       const journalPart = paper.journal ? `${paper.journal}, ` : '';
       const viPages = [volIssue, pages].filter(Boolean).join(': ');
       const pubTail = `${journalPart}${yr}${viPages ? `, ${viPages}` : ''}.`;
@@ -156,7 +156,7 @@ export function formatCitation(paper: PaperRecord, style: CitationStyle): string
       if (paper.cas_division) noteParts.push(`中科院分区: ${paper.cas_division}${paper.cas_top ? ' Top' : ''}`);
       if (paper.jcr_quartile) noteParts.push(`JCR: ${paper.jcr_quartile}`);
       if (paper.chinese_core) noteParts.push(paper.chinese_core);
-      if (noteParts.length > 0) lines.push(`  note = {${escapeBibValue(noteParts.join('\\n'))}},`);
+      if (noteParts.length > 0) lines.push(`  note = {${noteParts.map((s) => escapeBibValue(s)).join('\n')}},`);
       if (paper.tags.length > 0) lines.push(`  keywords = {${escapeBibValue(paper.tags.join(', '))}},`);
       if (paper.file_rel) lines.push(`  file = {${escapeBibValue(paper.file_rel)}},`);
       lines.push('}');
@@ -174,7 +174,7 @@ export function formatCitation(paper: PaperRecord, style: CitationStyle): string
     }
 
     case 'ama': {
-      const auth = formatAuthorsForGBT(paper.authors, isZh);
+      const auth = formatAuthorsForGBT(paper.authors, isZh).replace(/\.$/, '');
       const j = paper.journal ? ` ${paper.journal}.` : '';
       const vi = paper.volume ? ` ${paper.volume}` : '';
       const iss = paper.issue ? `(${paper.issue})` : '';
