@@ -1,0 +1,21 @@
+# Portable user data (NEVER commit personal library/PDFs/API keys)
+/data/
+easy2paper.root.json
+
+# Dependencies
+node_modules/
+/ui/node_modules/
+
+# Build outputs
+/dist/
+/ui/dist/
+/shell-rs/target/
+*.exe
+*.pdb
+
+# Logs & env
+*.log
+.env
+.env.*
+Thumbs.db
+.DS_Store

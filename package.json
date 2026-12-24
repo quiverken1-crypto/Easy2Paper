@@ -1,0 +1,39 @@
+{
+  "name": "easy2paper",
+  "version": "0.1.0",
+  "description": "Easy2Paper: Portable open-source literature bridge, true-folder manager, PDF reader & CLI workbench",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "e2p": "./dist/cli/e2p.js"
+  },
+  "scripts": {
+    "build:core": "tsc -p tsconfig.json",
+    "build:ui": "npm --prefix ui run build",
+    "build": "npm run build:core && npm run build:ui",
+    "dev:server": "tsx src/server/index.ts",
+    "serve": "node --no-warnings dist/server/index.js",
+    "cli": "node --no-warnings dist/cli/e2p.js",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0",
+    "chokidar": "^4.0.3",
+    "commander": "^13.1.0",
+    "cors": "^2.8.5",
+    "express": "^5.1.0",
+    "multer": "^1.4.5-lts.2",
+    "nanoid": "^5.1.5",
+    "pdf-lib": "^1.17.1",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^5.0.1",
+    "@types/multer": "^1.4.12",
+    "@types/node": "^22.13.0",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.2",
+    "vitest": "^3.0.7"
+  }
+}
