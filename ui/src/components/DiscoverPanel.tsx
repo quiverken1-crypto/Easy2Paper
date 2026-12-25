@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Download,
@@ -21,12 +21,14 @@ const ALL_SOURCES = [
 export function DiscoverPanel({
   folders,
   defaultFolder,
+  externalSearch,
   onImported,
   onOpenPaper,
   notify,
 }: {
   folders: FolderNode[];
   defaultFolder: string;
+  externalSearch?: { q: string; seq: number } | null;
   onImported: () => void;
   onOpenPaper: (paper: PaperRecord) => void;
   notify: (msg: string) => void;
@@ -45,13 +47,13 @@ export function DiscoverPanel({
     setSources((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
   };
 
-  const handleSearch = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    if (!query.trim()) return;
+  const runSearch = async (qText: string) => {
+    const clean = qText.trim();
+    if (!clean) return;
     setLoading(true);
     setErrors({});
     try {
-      const out = await api.searchOnline(query.trim(), sources.length ? sources : ['pubmed', 'openalex'], oaOnly, 12);
+      const out = await api.searchOnline(clean, sources.length ? sources : ['pubmed', 'openalex'], oaOnly, 12);
       setResults(out.results);
       setErrors(out.errors);
     } catch (err) {
@@ -59,6 +61,23 @@ export function DiscoverPanel({
     } finally {
       setLoading(false);
     }
+  };
+
+  useEffect(() => {
+    if (defaultFolder !== '__ALL__') setTargetFolder(defaultFolder);
+  }, [defaultFolder]);
+
+  useEffect(() => {
+    if (externalSearch?.q) {
+      setQuery(externalSearch.q);
+      runSearch(externalSearch.q);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [externalSearch?.seq]);
+
+  const handleSearch = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    await runSearch(query);
   };
 
   const handleDirectFetch = async (e?: React.FormEvent) => {
@@ -268,14 +287,13 @@ export function DiscoverPanel({
                   </button>
                 )}
                 {r.url && (
-                  <a
-                    href={r.url}
-                    target="_blank"
-                    rel="noreferrer"
+                  <button
+                    type="button"
+                    onClick={() => api.openExternal(r.url).catch(() => window.open(r.url, '_blank'))}
                     className="badge-nowrap inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 px-3 py-1.5 text-xs text-slate-700 hover:bg-slate-50 dark:border-slate-600 dark:text-slate-300 dark:hover:bg-slate-700"
                   >
                     <ExternalLink className="h-3.5 w-3.5" /> 网页打开
-                  </a>
+                  </button>
                 )}
               </div>
             </div>

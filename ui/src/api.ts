@@ -81,6 +81,23 @@ export const api = {
     for (const f of Array.from(files)) fd.append('files', f);
     return req<{ papers: PaperRecord[] }>('/api/papers/import', { method: 'POST', body: fd });
   },
+  attachFile: async (paperId: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return req<{ paper: PaperRecord }>(`/api/papers/${paperId}/attach`, { method: 'POST', body: fd });
+  },
+  openExternal: (url: string) =>
+    req<{ ok: boolean }>('/api/open-external', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url }),
+    }),
+  revealExport: (filename: string) =>
+    req<{ ok: boolean; path: string }>('/api/exports/reveal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ filename }),
+    }),
   movePapers: (paperIds: string[], targetFolder: string) =>
     req<{ papers: PaperRecord[] }>('/api/papers/move', {
       method: 'POST',

@@ -501,17 +501,37 @@ export async function fetchPaperByInput(
   for (const candidate of pdfCandidates) {
     const pdfBuf = await tryDownloadPdf(candidate);
     if (pdfBuf) {
-      const paper = storage.ingestBuffer(pdfBuf, `${baseFilename}.pdf`, folder, {
-        ...metaForPaper,
-        pdf_url: candidate,
-        access_tier: 'free_oa',
-        file_type: 'pdf',
-      });
+      const paper =
+        existing && !existing.file_rel
+          ? storage.attachFileToExistingPaper(existing.id, pdfBuf, `${baseFilename}.pdf`, {
+              fileType: 'pdf',
+              accessTier: 'free_oa',
+              pdfUrl: candidate,
+              metaPatch: {
+                title: existing.title || metaForPaper.title,
+                authors: existing.authors.length ? existing.authors : metaForPaper.authors,
+                year: existing.year ?? metaForPaper.year,
+                journal: existing.journal || metaForPaper.journal,
+                abstract: existing.abstract || metaForPaper.abstract,
+                impact_factor: existing.impact_factor ?? metaForPaper.impact_factor,
+                if_5yr: existing.if_5yr ?? metaForPaper.if_5yr,
+                jcr_quartile: existing.jcr_quartile || metaForPaper.jcr_quartile,
+                cas_division: existing.cas_division || metaForPaper.cas_division,
+                cas_top: existing.cas_top || metaForPaper.cas_top,
+                chinese_core: existing.chinese_core || metaForPaper.chinese_core,
+              },
+            })
+          : storage.ingestBuffer(pdfBuf, `${baseFilename}.pdf`, folder, {
+              ...metaForPaper,
+              pdf_url: candidate,
+              access_tier: 'free_oa',
+              file_type: 'pdf',
+            });
       return {
         paper,
         access_tier: 'free_oa',
         downloaded: true,
-        message: '已自动获取免费开放 PDF 并备份只读原件',
+        message: existing && !existing.file_rel ? '已为已有元数据条目补齐免费开放 PDF 并备份只读原件' : '已自动获取免费开放 PDF 并备份只读原件',
         web_url: finalWebUrl,
       };
     }
@@ -520,11 +540,18 @@ export async function fetchPaperByInput(
   // Fallback 1: Save readable HTML snapshot if webpage is free to read
   if (snapshotHtml) {
     const htmlDoc = buildReadableSnapshotHtml(draft, snapshotHtml, finalWebUrl);
-    const paper = storage.ingestBuffer(Buffer.from(htmlDoc, 'utf-8'), `${baseFilename}.html`, folder, {
-      ...metaForPaper,
-      access_tier: 'free_web',
-      file_type: 'html',
-    });
+    const htmlBuf = Buffer.from(htmlDoc, 'utf-8');
+    const paper =
+      existing && !existing.file_rel
+        ? storage.attachFileToExistingPaper(existing.id, htmlBuf, `${baseFilename}.html`, {
+            fileType: 'html',
+            accessTier: 'free_web',
+          })
+        : storage.ingestBuffer(htmlBuf, `${baseFilename}.html`, folder, {
+            ...metaForPaper,
+            access_tier: 'free_web',
+            file_type: 'html',
+          });
     return {
       paper,
       access_tier: 'free_web',
@@ -539,6 +566,17 @@ export async function fetchPaperByInput(
     config.campusProxyPrefix && finalWebUrl
       ? `${config.campusProxyPrefix}${encodeURIComponent(finalWebUrl)}`
       : undefined;
+
+  if (existing) {
+    return {
+      paper: existing,
+      access_tier: existing.access_tier,
+      downloaded: Boolean(existing.file_rel),
+      message: `该文献已在文库中（暂无免费全文）：${existing.cite_key}`,
+      web_url: finalWebUrl || existing.url,
+      proxy_url: proxyUrl,
+    };
+  }
 
   const paper = storage.createMetadataOnlyPaper(folder, {
     ...metaForPaper,

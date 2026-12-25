@@ -300,6 +300,7 @@ export function createServerApp(appRootOverride?: string) {
         }
       }
       maybeAutoSyncBib();
+      broadcast('library_changed', { event: 'update', paperId: next.id });
       res.json({ paper: next });
     } catch (err) {
       res.status(400).json({ error: (err as Error).message });
@@ -375,6 +376,39 @@ export function createServerApp(appRootOverride?: string) {
     res.sendFile(abs);
   });
 
+  app.post('/api/papers/:id/attach', upload.single('file'), (req, res) => {
+    try {
+      const f = req.file as Express.Multer.File | undefined;
+      if (!f) {
+        res.status(400).json({ error: 'File is required' });
+        return;
+      }
+      const decodedName = Buffer.from(f.originalname, 'latin1').toString('utf8');
+      const safeName = /[\ufffd]/.test(decodedName) ? f.originalname : decodedName;
+      const paper = storage.attachFileToExistingPaper(String(req.params.id), f.buffer, safeName);
+      broadcast('library_changed', { event: 'attach', paperId: paper.id });
+      res.json({ paper });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
+  });
+
+  app.post('/api/open-external', (req, res) => {
+    const url = String(req.body?.url || '').trim();
+    if (!/^https?:\/\//i.test(url)) {
+      res.status(400).json({ error: 'Only http/https URLs are allowed' });
+      return;
+    }
+    if (process.platform === 'win32') {
+      execFile('cmd.exe', ['/c', 'start', '', url], { windowsHide: true });
+    } else if (process.platform === 'darwin') {
+      execFile('open', [url]);
+    } else {
+      execFile('xdg-open', [url]);
+    }
+    res.json({ ok: true, url });
+  });
+
   app.post('/api/papers/:id/reveal', (req, res) => {
     const paper = db.getPaper(req.params.id);
     if (!paper) {
@@ -435,6 +469,18 @@ export function createServerApp(appRootOverride?: string) {
     } catch (err) {
       res.status(500).json({ error: (err as Error).message });
     }
+  });
+
+  app.post('/api/exports/reveal', (req, res) => {
+    const safe = path.basename(String(req.body?.filename || ''));
+    const full = path.join(paths.exportsDir, safe);
+    if (!safe || !fs.existsSync(full)) {
+      revealInExplorer(paths.exportsDir);
+      res.json({ ok: true, path: paths.exportsDir });
+      return;
+    }
+    revealInExplorer(full);
+    res.json({ ok: true, path: full });
   });
 
   app.get('/api/exports/:filename', (req, res) => {

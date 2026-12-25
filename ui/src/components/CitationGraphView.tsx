@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import { ArrowDownRight, ArrowUpRight, Check, ExternalLink, Loader2, Plus } from 'lucide-react';
+import { api } from '../api';
 import type { CitationGraph, GraphNode } from '../types';
 
 export function CitationGraphView({
@@ -211,14 +212,13 @@ export function CitationGraphView({
               </button>
             )}
             {selected.url && (
-              <a
-                href={selected.url}
-                target="_blank"
-                rel="noreferrer"
+              <button
+                type="button"
+                onClick={() => api.openExternal(selected.url).catch(() => window.open(selected.url, '_blank'))}
                 className="badge-nowrap inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 text-[11px] text-slate-700 hover:bg-white dark:border-slate-600 dark:text-slate-200"
               >
                 <ExternalLink className="h-3 w-3" /> 原网页
-              </a>
+              </button>
             )}
           </div>
         </div>

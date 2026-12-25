@@ -9,25 +9,44 @@ import type { FolderNode, PaperRecord } from './types';
 
 type ViewMode = 'library' | 'discover' | 'reader';
 
+function isFetchIdentifier(input: string): boolean {
+  const s = input.trim();
+  return (
+    /^https?:\/\//i.test(s) ||
+    /\b10\.\d{4,9}\//i.test(s) ||
+    /^pmid:\s*\d+$/i.test(s) ||
+    /^pmc\d{4,}$/i.test(s) ||
+    /^arxiv:\s*\d{4}\.\d{4,5}/i.test(s) ||
+    /^\d{6,9}$/.test(s)
+  );
+}
+
 export default function App() {
   const [view, setView] = useState<ViewMode>('library');
-  const [dark, setDark] = useState(false);
+  const [dark, setDark] = useState(() => {
+    try {
+      return localStorage.getItem('e2p_theme') === 'dark';
+    } catch {
+      return false;
+    }
+  });
   const [folders, setFolders] = useState<FolderNode[]>([]);
   const [papers, setPapers] = useState<PaperRecord[]>([]);
   const [totalCount, setTotalCount] = useState(0);
   const [rootCount, setRootCount] = useState(0);
   const [currentFolder, setCurrentFolder] = useState('__ALL__');
   const [activePaper, setActivePaper] = useState<PaperRecord | null>(null);
-  const [quickUrl, setQuickUrl] = useState('');
+  const [quickInput, setQuickInput] = useState('');
   const [quickFetching, setQuickFetching] = useState(false);
+  const [omnibarSearch, setOmnibarSearch] = useState<{ q: string; seq: number } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ msg: string; actionLabel?: string; onAction?: () => void } | null>(null);
 
-  const notify = useCallback((msg: string) => {
-    setToast(msg);
+  const notify = useCallback((msg: string, action?: { label: string; onClick: () => void }) => {
+    setToast({ msg, actionLabel: action?.label, onAction: action?.onClick });
     setTimeout(() => {
-      setToast((prev) => (prev === msg ? null : prev));
-    }, 3200);
+      setToast((prev) => (prev?.msg === msg ? null : prev));
+    }, action ? 5500 : 3200);
   }, []);
 
   const reloadAll = useCallback(async () => {
@@ -40,6 +59,10 @@ export default function App() {
       setRootCount(fRes.rootCount);
       setTotalCount(fRes.totalCount);
       setPapers(pRes.papers);
+      setActivePaper((prev) => {
+        if (!prev) return null;
+        return pRes.papers.find((p) => p.id === prev.id) || prev;
+      });
     } catch (err) {
       notify(`加载文库失败: ${(err as Error).message}`);
     }
@@ -56,22 +79,35 @@ export default function App() {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
+    try {
+      localStorage.setItem('e2p_theme', dark ? 'dark' : 'light');
+    } catch {
+      // ignore storage errors
+    }
   }, [dark]);
 
-  const handleOpenPaper = (p: PaperRecord) => {
+  const handleOpenPaper = useCallback((p: PaperRecord) => {
     setActivePaper(p);
     setView('reader');
-  };
+  }, []);
 
-  const handleQuickFetch = async (e: React.FormEvent) => {
+  const handleQuickSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const input = quickUrl.trim();
+    const input = quickInput.trim();
     if (!input) return;
+
+    // Smart routing: URL/DOI/PMID/arXiv -> direct fetch; plain keywords -> switch to discover & search!
+    if (!isFetchIdentifier(input)) {
+      setOmnibarSearch({ q: input, seq: Date.now() });
+      setView('discover');
+      return;
+    }
+
     setQuickFetching(true);
     try {
       const dst = currentFolder === '__ALL__' ? '' : currentFolder;
       const out = await api.fetchPaper(input, dst);
-      setQuickUrl('');
+      setQuickInput('');
       notify(out.message);
       await reloadAll();
       handleOpenPaper(out.paper);
@@ -130,29 +166,35 @@ export default function App() {
           </nav>
         </div>
 
-        {/* Instant URL / DOI Paste-to-Fetch Omnibar */}
-        <form onSubmit={handleQuickFetch} className="hidden max-w-md flex-1 items-center gap-1.5 md:flex">
+        {/* Smart Omnibar: Paste URL/DOI to fetch OR type keywords to search */}
+        <form onSubmit={handleQuickSubmit} className="hidden max-w-md flex-1 items-center gap-1.5 md:flex">
           <div className="relative flex-1">
             <Link2 className="pointer-events-none absolute left-2.5 top-1.5 h-3.5 w-3.5 text-slate-400" />
             <input
-              value={quickUrl}
-              onChange={(e) => setQuickUrl(e.target.value)}
-              placeholder="粘贴链接 / DOI / PMID 回车即抓全文"
+              value={quickInput}
+              onChange={(e) => setQuickInput(e.target.value)}
+              placeholder="粘贴链接/DOI/PMID 获取，或输入关键词检索"
               className="w-full rounded-lg border border-slate-200 bg-slate-50 py-1 pl-8 pr-2.5 text-xs outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800"
             />
           </div>
           <button
             type="submit"
-            disabled={quickFetching || !quickUrl.trim()}
+            disabled={quickFetching || !quickInput.trim()}
             className="badge-nowrap inline-flex items-center gap-1 rounded-lg bg-blue-600 px-3 py-1 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
           >
-            {quickFetching ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : '获取'}
+            {quickFetching ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : !quickInput.trim() || isFetchIdentifier(quickInput) ? (
+              '获取'
+            ) : (
+              '检索'
+            )}
           </button>
         </form>
 
         <div className="flex items-center gap-2">
           <button
-            title="切换深浅色主题"
+            title={dark ? '切换浅色主题' : '切换深色主题'}
             onClick={() => setDark((d) => !d)}
             className="rounded-lg border border-slate-200 p-1.5 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
           >
@@ -161,9 +203,9 @@ export default function App() {
         </div>
       </header>
 
-      {/* Active Workspace */}
-      <main className="min-h-0 flex-1 overflow-hidden">
-        {view === 'library' && (
+      {/* Active Workspace — keep DiscoverPanel mounted so search results persist across views */}
+      <main className="relative min-h-0 flex-1 overflow-hidden">
+        <div className={view === 'library' ? 'h-full' : 'hidden'}>
           <LibraryExplorer
             folders={folders}
             papers={papers}
@@ -176,21 +218,23 @@ export default function App() {
             totalCount={totalCount}
             rootCount={rootCount}
           />
-        )}
-        {view === 'discover' && (
+        </div>
+        <div className={view === 'discover' ? 'h-full' : 'hidden'}>
           <DiscoverPanel
             folders={folders}
             defaultFolder={currentFolder}
+            externalSearch={omnibarSearch}
             onImported={reloadAll}
             onOpenPaper={handleOpenPaper}
             notify={notify}
           />
-        )}
+        </div>
         {view === 'reader' && activePaper && (
           <PaperReader
             paper={activePaper}
             onBack={() => setView('library')}
             onOpenPaper={handleOpenPaper}
+            onReload={reloadAll}
             notify={notify}
           />
         )}
@@ -204,8 +248,19 @@ export default function App() {
       />
 
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-xl dark:bg-blue-600">
-          {toast}
+        <div className="fixed bottom-5 right-5 z-50 flex items-center gap-3 rounded-xl bg-slate-900 px-4 py-2.5 text-xs font-medium text-white shadow-xl dark:bg-blue-600">
+          <span>{toast.msg}</span>
+          {toast.actionLabel && toast.onAction && (
+            <button
+              onClick={() => {
+                toast.onAction?.();
+                setToast(null);
+              }}
+              className="badge-nowrap rounded-md bg-white/20 px-2 py-0.5 text-[11px] font-semibold hover:bg-white/30"
+            >
+              {toast.actionLabel}
+            </button>
+          )}
         </div>
       )}
     </div>

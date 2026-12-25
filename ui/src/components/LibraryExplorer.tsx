@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronRight,
+  ClipboardPaste,
   Copy,
   FileCode2,
   FileText,
@@ -15,9 +17,11 @@ import {
   RefreshCw,
   Scissors,
   Search,
+  Sparkles,
   Star,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { api } from '../api';
 import type { FolderNode, PaperRecord } from '../types';
@@ -29,6 +33,14 @@ interface MarqueeBox {
   currX: number;
   currY: number;
 }
+
+type ContextMenuState =
+  | { kind: 'paper'; x: number; y: number; paper: PaperRecord }
+  | { kind: 'folder'; x: number; y: number; folder: FolderNode }
+  | { kind: 'blank'; x: number; y: number }
+  | null;
+
+type DropZone = 'before' | 'inside' | 'after';
 
 export function LibraryExplorer({
   folders,
@@ -69,12 +81,37 @@ export function LibraryExplorer({
   const [newFolderParent, setNewFolderParent] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [dragOverFolder, setDragOverFolder] = useState<string | null>(null);
+  const [dragHover, setDragHover] = useState<{ rel: string; zone: DropZone } | null>(null);
   const [marquee, setMarquee] = useState<MarqueeBox | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<ContextMenuState>(null);
+  const [pendingDelete, setPendingDelete] = useState<
+    | { kind: 'papers'; ids: string[] }
+    | { kind: 'folder'; rel: string; name: string }
+    | null
+  >(null);
 
   const areaRef = useRef<HTMLDivElement>(null);
   const itemRefs = useRef<Map<string, HTMLElement>>(new Map());
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Bug fix: clear selection & pending delete when switching folders
+  useEffect(() => {
+    setSelectedIds(new Set());
+    setPendingDelete(null);
+    setCtxMenu(null);
+  }, [currentFolder]);
+
+  // Dismiss context menu on global click or Escape
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    window.addEventListener('click', close);
+    window.addEventListener('blur', close);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('blur', close);
+    };
+  }, [ctxMenu]);
 
   const filteredPapers = useMemo(() => {
     const q = filterQ.trim().toLowerCase();
@@ -99,19 +136,50 @@ export function LibraryExplorer({
     return list;
   }, [papers, currentFolder, filterQ, statusFilter, q1Only, minIf, sortBy]);
 
+  const executePaste = async () => {
+    if (!clipboard || clipboard.ids.length === 0) return;
+    const dst = currentFolder === '__ALL__' ? '' : currentFolder;
+    try {
+      if (clipboard.mode === 'cut') {
+        await api.movePapers(clipboard.ids, dst);
+        notify(`已移动 ${clipboard.ids.length} 篇文献至 ${dst || '根目录'}`);
+        setClipboard(null);
+      } else {
+        await api.copyPapers(clipboard.ids, dst);
+        notify(`已粘贴复制 ${clipboard.ids.length} 篇文献至 ${dst || '根目录'}`);
+      }
+      onReload();
+    } catch (err) {
+      notify(`操作失败: ${(err as Error).message}`);
+    }
+  };
+
   // Keyboard shortcuts matching standard OS file explorer logic
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) return;
 
-      if (e.key === 'F2' && selectedIds.size === 1) {
+      if (e.key === 'Escape') {
+        setCtxMenu(null);
+        setPendingDelete(null);
+        return;
+      }
+      if (e.key === 'F2') {
         e.preventDefault();
-        const id = Array.from(selectedIds)[0];
-        const p = papers.find((x) => x.id === id);
-        if (p) {
-          setRenamingPaperId(p.id);
-          setRenamePaperText(p.title);
+        if (selectedIds.size === 1) {
+          const id = Array.from(selectedIds)[0];
+          const p = papers.find((x) => x.id === id);
+          if (p) {
+            setRenamingPaperId(p.id);
+            setRenamePaperText(p.title);
+          }
+        } else if (currentFolder !== '__ALL__' && currentFolder !== '') {
+          const f = folders.find((x) => x.rel_path === currentFolder);
+          if (f) {
+            setRenamingFolderRel(f.rel_path);
+            setRenameFolderText(f.name);
+          }
         }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
@@ -126,31 +194,10 @@ export function LibraryExplorer({
         notify(`已剪切 ${selectedIds.size} 篇文献（Ctrl+V 移动到目标文件夹）`);
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'v' && clipboard && clipboard.ids.length > 0) {
         e.preventDefault();
-        const dst = currentFolder === '__ALL__' ? '' : currentFolder;
-        const action = clipboard.mode === 'cut' ? api.movePapers(clipboard.ids, dst) : api.copyPapers(clipboard.ids, dst);
-        action
-          .then(() => {
-            notify(
-              clipboard.mode === 'cut'
-                ? `已移动 ${clipboard.ids.length} 篇文献至 ${dst || '根目录'}`
-                : `已粘贴复制 ${clipboard.ids.length} 篇文献至 ${dst || '根目录'}`
-            );
-            if (clipboard.mode === 'cut') setClipboard(null);
-            onReload();
-          })
-          .catch((err) => notify(`操作失败: ${(err as Error).message}`));
+        executePaste();
       } else if (e.key === 'Delete' && selectedIds.size > 0) {
         e.preventDefault();
-        if (confirm(`确定删除选中的 ${selectedIds.size} 篇文献及其本地工作文件吗？`)) {
-          api
-            .deletePapers(Array.from(selectedIds))
-            .then(() => {
-              notify(`已删除 ${selectedIds.size} 篇文献`);
-              setSelectedIds(new Set());
-              onReload();
-            })
-            .catch((err) => notify(`删除失败: ${(err as Error).message}`));
-        }
+        setPendingDelete({ kind: 'papers', ids: Array.from(selectedIds) });
       } else if (e.key === 'Enter' && selectedIds.size === 1) {
         const p = papers.find((x) => x.id === Array.from(selectedIds)[0]);
         if (p) onOpenPaper(p);
@@ -158,7 +205,8 @@ export function LibraryExplorer({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedIds, clipboard, currentFolder, filteredPapers, papers, notify, onReload, onOpenPaper]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedIds, clipboard, currentFolder, filteredPapers, papers, folders, notify, onReload, onOpenPaper]);
 
   // Rubber-band marquee box-select (框选)
   const handleAreaMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
@@ -252,6 +300,9 @@ export function LibraryExplorer({
     try {
       const res = await api.renameFolder(rel, n);
       if (currentFolder === rel) onSelectFolder(res.folder.rel_path);
+      else if (currentFolder.startsWith(`${rel}/`)) {
+        onSelectFolder(res.folder.rel_path + currentFolder.slice(rel.length));
+      }
       notify(`文件夹已重命名为: ${res.folder.name}`);
       onReload();
     } catch (err) {
@@ -276,25 +327,95 @@ export function LibraryExplorer({
     }
   };
 
-  const handleImportUpload = async (files: FileList | null) => {
+  // Bug fix: accept explicit destination folder for drag-drop directly onto any folder
+  const handleImportUpload = async (files: FileList | null, targetFolderOverride?: string) => {
     if (!files || files.length === 0) return;
-    const dst = currentFolder === '__ALL__' ? '' : currentFolder;
+    const dst = targetFolderOverride !== undefined ? targetFolderOverride : currentFolder === '__ALL__' ? '' : currentFolder;
     try {
       const res = await api.importFiles(files, dst);
-      notify(`已导入 ${res.papers.length} 份文件并保存只读原件副本`);
+      notify(`已导入 ${res.papers.length} 份文件至「${dst || '根目录'}」并备份只读原件`);
       onReload();
     } catch (err) {
       notify(`导入失败: ${(err as Error).message}`);
     }
   };
 
+  const confirmPendingDelete = async () => {
+    if (!pendingDelete) return;
+    try {
+      if (pendingDelete.kind === 'papers') {
+        await api.deletePapers(pendingDelete.ids);
+        notify(`已删除 ${pendingDelete.ids.length} 篇文献`);
+        setSelectedIds(new Set());
+      } else {
+        await api.deleteFolder(pendingDelete.rel);
+        notify(`已删除文件夹「${pendingDelete.name}」`);
+        if (currentFolder === pendingDelete.rel || currentFolder.startsWith(`${pendingDelete.rel}/`)) {
+          onSelectFolder('__ALL__');
+        }
+      }
+      setPendingDelete(null);
+      onReload();
+    } catch (err) {
+      notify(`删除失败: ${(err as Error).message}`);
+    }
+  };
+
+  const handleFolderDragOver = (e: React.DragEvent, targetRel: string, allowReorder: boolean) => {
+    e.preventDefault();
+    if (!allowReorder) {
+      setDragHover({ rel: targetRel, zone: 'inside' });
+      return;
+    }
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const yRatio = (e.clientY - rect.top) / Math.max(rect.height, 1);
+    const zone: DropZone = yRatio < 0.25 ? 'before' : yRatio > 0.75 ? 'after' : 'inside';
+    setDragHover({ rel: targetRel, zone });
+  };
+
   const handleDropOnFolder = async (e: React.DragEvent, targetRel: string) => {
     e.preventDefault();
-    setDragOverFolder(null);
+    const zone = dragHover?.rel === targetRel ? dragHover.zone : 'inside';
+    setDragHover(null);
     const kind = e.dataTransfer.getData('application/x-e2p-kind');
+
     if (kind === 'folder') {
       const srcRel = e.dataTransfer.getData('application/x-e2p-folder');
       if (!srcRel || srcRel === targetRel) return;
+
+      const srcNode = folders.find((f) => f.rel_path === srcRel);
+      const tgtNode = folders.find((f) => f.rel_path === targetRel);
+
+      // Sibling reorder (before / after)
+      if ((zone === 'before' || zone === 'after') && tgtNode) {
+        const targetParent = tgtNode.parent_rel;
+        if (srcNode && srcNode.parent_rel === targetParent) {
+          const siblings = folders
+            .filter((f) => f.parent_rel === targetParent && f.rel_path !== srcRel)
+            .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name))
+            .map((f) => f.rel_path);
+          const idx = siblings.indexOf(targetRel);
+          if (idx >= 0) {
+            const insertAt = zone === 'before' ? idx : idx + 1;
+            siblings.splice(insertAt, 0, srcRel);
+            await api.reorderFolders(targetParent, siblings);
+            notify('已调整文件夹顺序');
+            onReload();
+            return;
+          }
+        }
+        // Moving into target's parent if dropped before/after a folder in another parent
+        try {
+          await api.moveFolder(srcRel, targetParent);
+          notify(`已移动文件夹至「${targetParent || '根目录'}」`);
+          onReload();
+        } catch (err) {
+          notify(`移动失败: ${(err as Error).message}`);
+        }
+        return;
+      }
+
+      // Reparent inside target folder
       try {
         await api.moveFolder(srcRel, targetRel);
         notify(`已移动文件夹 ${srcRel} -> ${targetRel || '根目录'}`);
@@ -304,13 +425,14 @@ export function LibraryExplorer({
       }
       return;
     }
+
     if (kind === 'paper') {
       const rawIds = e.dataTransfer.getData('application/x-e2p-papers');
       try {
         const ids = JSON.parse(rawIds) as string[];
         if (ids.length > 0) {
           await api.movePapers(ids, targetRel);
-          notify(`已移动 ${ids.length} 篇文献至 ${targetRel || '根目录'}`);
+          notify(`已移动 ${ids.length} 篇文献至「${targetRel || '根目录'}」`);
           onReload();
         }
       } catch (err) {
@@ -318,14 +440,15 @@ export function LibraryExplorer({
       }
       return;
     }
-    // External desktop files dragged straight into folder!
+
+    // External desktop files dragged straight onto this specific folder!
     if (e.dataTransfer.files?.length > 0) {
-      await handleImportUpload(e.dataTransfer.files);
+      await handleImportUpload(e.dataTransfer.files, targetRel);
     }
   };
 
-  const copyCiteKey = (e: React.MouseEvent, p: PaperRecord) => {
-    e.stopPropagation();
+  const copyCiteKey = (e: React.MouseEvent | null, p: PaperRecord) => {
+    e?.stopPropagation();
     const text = `@${p.cite_key}`;
     navigator.clipboard.writeText(text).catch(() => {});
     setCopiedKey(p.id);
@@ -333,26 +456,36 @@ export function LibraryExplorer({
     setTimeout(() => setCopiedKey(null), 1500);
   };
 
-  const toggleStar = async (e: React.MouseEvent, p: PaperRecord) => {
-    e.stopPropagation();
+  const toggleStar = async (e: React.MouseEvent | null, p: PaperRecord) => {
+    e?.stopPropagation();
     await api.updatePaper(p.id, { starred: !p.starred });
     onReload();
   };
 
-  const toggleRead = async (e: React.MouseEvent, p: PaperRecord) => {
-    e.stopPropagation();
+  const toggleRead = async (e: React.MouseEvent | null, p: PaperRecord) => {
+    e?.stopPropagation();
     await api.updatePaper(p.id, { is_read: !p.is_read });
     onReload();
   };
 
-  // Build folder tree recursively
+  const openPaperCtx = (e: React.MouseEvent, p: PaperRecord) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!selectedIds.has(p.id)) setSelectedIds(new Set([p.id]));
+    setCtxMenu({ kind: 'paper', x: e.clientX, y: e.clientY, paper: p });
+  };
+
+  // Breadcrumb segments
+  const breadcrumbs = currentFolder === '__ALL__' || currentFolder === '' ? [] : currentFolder.split('/');
+
+  // Build folder tree recursively with 3-zone drop indicators
   const renderFolderBranch = (parentRel: string, depth: number) => {
     const children = folders
       .filter((f) => f.parent_rel === parentRel)
       .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name));
     return children.map((f) => {
       const active = currentFolder === f.rel_path;
-      const isOver = dragOverFolder === f.rel_path;
+      const hover = dragHover?.rel === f.rel_path ? dragHover.zone : null;
       return (
         <div key={f.id}>
           <div
@@ -361,24 +494,29 @@ export function LibraryExplorer({
               e.dataTransfer.setData('application/x-e2p-kind', 'folder');
               e.dataTransfer.setData('application/x-e2p-folder', f.rel_path);
             }}
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragOverFolder(f.rel_path);
-            }}
-            onDragLeave={() => setDragOverFolder(null)}
+            onDragOver={(e) => handleFolderDragOver(e, f.rel_path, true)}
+            onDragLeave={() => setDragHover((prev) => (prev?.rel === f.rel_path ? null : prev))}
             onDrop={(e) => handleDropOnFolder(e, f.rel_path)}
             onClick={() => onSelectFolder(f.rel_path)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setCtxMenu({ kind: 'folder', x: e.clientX, y: e.clientY, folder: f });
+            }}
             onDoubleClick={() => {
               setRenamingFolderRel(f.rel_path);
               setRenameFolderText(f.name);
             }}
             style={{ paddingLeft: `${10 + depth * 14}px` }}
-            className={`group flex cursor-pointer items-center justify-between gap-1.5 rounded-lg py-1.5 pr-2 text-xs transition ${
+            className={`group relative flex cursor-pointer items-center justify-between gap-1.5 rounded-lg py-1.5 pr-2 text-xs transition ${
               active
                 ? 'bg-blue-50 font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                 : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-            } ${isOver ? 'ring-2 ring-blue-500' : ''}`}
+            } ${hover === 'inside' ? 'ring-2 ring-blue-500' : ''}`}
           >
+            {hover === 'before' && <div className="pointer-events-none absolute left-2 right-2 top-0 h-0.5 rounded bg-blue-500" />}
+            {hover === 'after' && <div className="pointer-events-none absolute bottom-0 left-2 right-2 h-0.5 rounded bg-blue-500" />}
+
             <div className="flex min-w-0 flex-1 items-center gap-1.5">
               {active ? <FolderOpen className="h-3.5 w-3.5 shrink-0 text-blue-600" /> : <Folder className="h-3.5 w-3.5 shrink-0 text-slate-400" />}
               {renamingFolderRel === f.rel_path ? (
@@ -426,12 +564,7 @@ export function LibraryExplorer({
                 title="删除文件夹"
                 onClick={(e) => {
                   e.stopPropagation();
-                  if (confirm(`确定删除文件夹 "${f.rel_path}" 及其硬盘上的文献吗？`)) {
-                    api.deleteFolder(f.rel_path).then(() => {
-                      if (currentFolder === f.rel_path) onSelectFolder('__ALL__');
-                      onReload();
-                    });
-                  }
+                  setPendingDelete({ kind: 'folder', rel: f.rel_path, name: f.name });
                 }}
                 className="hidden rounded p-0.5 text-rose-500 hover:bg-rose-100 group-hover:inline-flex dark:hover:bg-rose-950"
               >
@@ -444,6 +577,14 @@ export function LibraryExplorer({
       );
     });
   };
+
+  // Clamp context menu within viewport
+  const menuStyle = ctxMenu
+    ? {
+        left: Math.min(ctxMenu.x, window.innerWidth - 200),
+        top: Math.min(ctxMenu.y, window.innerHeight - 280),
+      }
+    : undefined;
 
   return (
     <div className="flex h-full overflow-hidden">
@@ -488,18 +629,15 @@ export function LibraryExplorer({
           </div>
 
           <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragOverFolder('');
-            }}
-            onDragLeave={() => setDragOverFolder(null)}
+            onDragOver={(e) => handleFolderDragOver(e, '', false)}
+            onDragLeave={() => setDragHover((prev) => (prev?.rel === '' ? null : prev))}
             onDrop={(e) => handleDropOnFolder(e, '')}
             onClick={() => onSelectFolder('')}
             className={`flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-xs ${
               currentFolder === ''
                 ? 'bg-blue-50 font-medium text-blue-700 dark:bg-blue-950/60 dark:text-blue-300'
                 : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
-            } ${dragOverFolder === '' ? 'ring-2 ring-blue-500' : ''}`}
+            } ${dragHover?.rel === '' ? 'ring-2 ring-blue-500' : ''}`}
           >
             <span className="flex items-center gap-1.5">
               <Folder className="h-3.5 w-3.5 text-slate-400" /> 根目录 / 未分类
@@ -557,7 +695,7 @@ export function LibraryExplorer({
                 value={filterQ}
                 onChange={(e) => setFilterQ(e.target.value)}
                 placeholder="筛选标题 / 作者 / 期刊 / @键"
-                className="w-52 rounded-lg border border-slate-200 bg-slate-50 py-1 pl-8 pr-2.5 text-xs outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800"
+                className="w-48 rounded-lg border border-slate-200 bg-slate-50 py-1 pl-8 pr-2.5 text-xs outline-none focus:border-blue-500 dark:border-slate-700 dark:bg-slate-800"
               />
             </div>
 
@@ -596,7 +734,7 @@ export function LibraryExplorer({
               value={minIf}
               onChange={(e) => setMinIf(e.target.value)}
               placeholder="IF ≥"
-              className="w-16 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs outline-none dark:border-slate-700 dark:bg-slate-800"
+              className="w-14 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs outline-none dark:border-slate-700 dark:bg-slate-800"
             />
 
             <select
@@ -612,34 +750,50 @@ export function LibraryExplorer({
           </div>
 
           <div className="flex items-center gap-1.5">
+            {clipboard && (
+              <div className="flex items-center gap-1 rounded-lg border border-amber-200 bg-amber-50 px-2 py-1 text-[11px] text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                <span className="badge-nowrap">
+                  {clipboard.mode === 'cut' ? '剪切' : '复制'} {clipboard.ids.length} 篇
+                </span>
+                <button
+                  onClick={executePaste}
+                  className="badge-nowrap inline-flex items-center gap-0.5 rounded bg-amber-200/70 px-1.5 py-0.5 font-medium hover:bg-amber-200 dark:bg-amber-800"
+                >
+                  <ClipboardPaste className="h-3 w-3" /> 粘贴
+                </button>
+                <button onClick={() => setClipboard(null)} className="rounded p-0.5 hover:bg-amber-200/60">
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
+
             {selectedIds.size > 0 && (
               <div className="mr-1 flex items-center gap-1 rounded-lg bg-blue-50 px-2 py-1 text-xs text-blue-700 dark:bg-blue-950/50 dark:text-blue-300">
                 <span className="badge-nowrap">已选 {selectedIds.size}</span>
                 <button
                   title="复制 (Ctrl+C)"
-                  onClick={() => setClipboard({ mode: 'copy', ids: Array.from(selectedIds) })}
-                  className="rounded p-0.5 hover:bg-blue-100"
+                  onClick={() => {
+                    setClipboard({ mode: 'copy', ids: Array.from(selectedIds) });
+                    notify(`已复制 ${selectedIds.size} 篇文献`);
+                  }}
+                  className="rounded p-0.5 hover:bg-blue-100 dark:hover:bg-blue-900"
                 >
                   <Copy className="h-3.5 w-3.5" />
                 </button>
                 <button
                   title="剪切 (Ctrl+X)"
-                  onClick={() => setClipboard({ mode: 'cut', ids: Array.from(selectedIds) })}
-                  className="rounded p-0.5 hover:bg-blue-100"
+                  onClick={() => {
+                    setClipboard({ mode: 'cut', ids: Array.from(selectedIds) });
+                    notify(`已剪切 ${selectedIds.size} 篇文献`);
+                  }}
+                  className="rounded p-0.5 hover:bg-blue-100 dark:hover:bg-blue-900"
                 >
                   <Scissors className="h-3.5 w-3.5" />
                 </button>
                 <button
                   title="删除 (Delete)"
-                  onClick={() => {
-                    if (confirm(`删除选中的 ${selectedIds.size} 篇文献？`)) {
-                      api.deletePapers(Array.from(selectedIds)).then(() => {
-                        setSelectedIds(new Set());
-                        onReload();
-                      });
-                    }
-                  }}
-                  className="rounded p-0.5 text-rose-600 hover:bg-rose-100"
+                  onClick={() => setPendingDelete({ kind: 'papers', ids: Array.from(selectedIds) })}
+                  className="rounded p-0.5 text-rose-600 hover:bg-rose-100 dark:hover:bg-rose-950"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                 </button>
@@ -666,7 +820,7 @@ export function LibraryExplorer({
             <button
               title="刷新"
               onClick={onReload}
-              className="rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+              className="rounded-lg border border-slate-200 p-1 text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
             >
               <RefreshCw className="h-3.5 w-3.5" />
             </button>
@@ -689,10 +843,69 @@ export function LibraryExplorer({
           </div>
         </div>
 
+        {/* Breadcrumb + Inline Soft-Guard Delete Bar */}
+        <div className="flex min-h-[32px] items-center justify-between gap-2 border-b border-slate-200/70 bg-slate-100/60 px-4 py-1 text-[11px] text-slate-600 dark:border-slate-800 dark:bg-slate-900/50 dark:text-slate-400">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            <button onClick={() => onSelectFolder('__ALL__')} className="badge-nowrap hover:text-blue-600 hover:underline">
+              全部文献
+            </button>
+            {currentFolder === '' && (
+              <>
+                <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
+                <span className="badge-nowrap font-medium text-slate-800 dark:text-slate-200">根目录 / 未分类</span>
+              </>
+            )}
+            {breadcrumbs.map((seg, i) => {
+              const target = breadcrumbs.slice(0, i + 1).join('/');
+              return (
+                <span key={target} className="flex items-center gap-1">
+                  <ChevronRight className="h-3 w-3 shrink-0 opacity-60" />
+                  <button
+                    onClick={() => onSelectFolder(target)}
+                    className={`badge-nowrap hover:text-blue-600 hover:underline ${
+                      i === breadcrumbs.length - 1 ? 'font-medium text-slate-800 dark:text-slate-200' : ''
+                    }`}
+                  >
+                    {seg}
+                  </button>
+                </span>
+              );
+            })}
+            <span className="ml-2 text-slate-400">· {filteredPapers.length} 篇</span>
+          </div>
+
+          {pendingDelete && (
+            <div className="flex items-center gap-2 rounded-md border border-rose-200 bg-rose-50 px-2.5 py-0.5 text-rose-700 dark:border-rose-800 dark:bg-rose-950/60 dark:text-rose-300">
+              <span className="badge-nowrap">
+                {pendingDelete.kind === 'papers'
+                  ? `确认删除选中的 ${pendingDelete.ids.length} 篇文献及其本地工作文件？`
+                  : `确认删除文件夹「${pendingDelete.name}」及其中全部文献？`}
+              </span>
+              <button
+                onClick={confirmPendingDelete}
+                className="badge-nowrap rounded bg-rose-600 px-2 py-0.5 font-medium text-white hover:bg-rose-700"
+              >
+                确认删除
+              </button>
+              <button
+                onClick={() => setPendingDelete(null)}
+                className="badge-nowrap rounded border border-rose-200 bg-white px-2 py-0.5 text-slate-600 hover:bg-slate-50 dark:border-rose-800 dark:bg-slate-900 dark:text-slate-300"
+              >
+                取消
+              </button>
+            </div>
+          )}
+        </div>
+
         {/* Selection / Marquee Canvas */}
         <div
           ref={areaRef}
           onMouseDown={handleAreaMouseDown}
+          onContextMenu={(e) => {
+            if ((e.target as HTMLElement).closest('[data-paper-card="true"]')) return;
+            e.preventDefault();
+            setCtxMenu({ kind: 'blank', x: e.clientX, y: e.clientY });
+          }}
           onDragOver={(e) => e.preventDefault()}
           onDrop={(e) => {
             if (e.dataTransfer.files?.length > 0) {
@@ -717,7 +930,7 @@ export function LibraryExplorer({
           {filteredPapers.length === 0 ? (
             <div className="flex h-64 flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed border-slate-200 text-sm text-slate-400 dark:border-slate-800">
               <FileText className="h-8 w-8 opacity-50" />
-              <span>当前文件夹暂无文献 — 拖拽 PDF 到此处、点击「导入本地文献」或前往「在线检索」获取</span>
+              <span>当前文件夹暂无文献 — 拖拽 PDF 到此处、点击「导入本地文献」或前往「检索获取」</span>
             </div>
           ) : viewMode === 'grid' ? (
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
@@ -741,6 +954,7 @@ export function LibraryExplorer({
                       e.dataTransfer.setData('application/x-e2p-papers', JSON.stringify(ids));
                     }}
                     onClick={(e) => handlePaperClick(e, p.id)}
+                    onContextMenu={(e) => openPaperCtx(e, p)}
                     onDoubleClick={() => onOpenPaper(p)}
                     className={`group flex cursor-pointer flex-col gap-2 rounded-xl border bg-white p-3.5 transition dark:bg-slate-900 ${
                       selected
@@ -866,6 +1080,7 @@ export function LibraryExplorer({
                           e.dataTransfer.setData('application/x-e2p-papers', JSON.stringify(ids));
                         }}
                         onClick={(e) => handlePaperClick(e, p.id)}
+                        onContextMenu={(e) => openPaperCtx(e, p)}
                         onDoubleClick={() => onOpenPaper(p)}
                         className={`cursor-pointer ${
                           selected
@@ -904,6 +1119,95 @@ export function LibraryExplorer({
           )}
         </div>
       </div>
+
+      {/* Windows-native Floating Right-Click Context Menu */}
+      {ctxMenu && (
+        <div
+          style={menuStyle}
+          onClick={(e) => e.stopPropagation()}
+          className="fixed z-50 w-48 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 text-xs shadow-xl dark:border-slate-700 dark:bg-slate-800"
+        >
+          {ctxMenu.kind === 'paper' && (
+            <>
+              <MenuItem label="打开阅读" onClick={() => { onOpenPaper(ctxMenu.paper); setCtxMenu(null); }} />
+              <MenuItem label="重命名 (F2)" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => { setRenamingPaperId(ctxMenu.paper.id); setRenamePaperText(ctxMenu.paper.title); setCtxMenu(null); }} />
+              <MenuItem label="复制 (Ctrl+C)" icon={<Copy className="h-3.5 w-3.5" />} onClick={() => { setClipboard({ mode: 'copy', ids: Array.from(selectedIds.size ? selectedIds : [ctxMenu.paper.id]) }); setCtxMenu(null); }} />
+              <MenuItem label="剪切 (Ctrl+X)" icon={<Scissors className="h-3.5 w-3.5" />} onClick={() => { setClipboard({ mode: 'cut', ids: Array.from(selectedIds.size ? selectedIds : [ctxMenu.paper.id]) }); setCtxMenu(null); }} />
+              <div className="my-1 h-px bg-slate-100 dark:bg-slate-700" />
+              <MenuItem label={ctxMenu.paper.is_read ? '标为未读' : '标为已读'} onClick={() => { toggleRead(null, ctxMenu.paper); setCtxMenu(null); }} />
+              <MenuItem label={ctxMenu.paper.starred ? '取消星标' : '加星标'} icon={<Star className="h-3.5 w-3.5" />} onClick={() => { toggleStar(null, ctxMenu.paper); setCtxMenu(null); }} />
+              <MenuItem label="复制 @引用键" onClick={() => { copyCiteKey(null, ctxMenu.paper); setCtxMenu(null); }} />
+              <MenuItem
+                label="刷新影响因子/分区"
+                icon={<Sparkles className="h-3.5 w-3.5" />}
+                onClick={() => {
+                  api.refreshRank(ctxMenu.paper.id)
+                    .then((r) => { notify(r.found ? '已更新期刊 IF / 分区' : '未查到该期刊数据'); onReload(); })
+                    .catch((e) => notify((e as Error).message));
+                  setCtxMenu(null);
+                }}
+              />
+              <MenuItem label="在资源管理器中定位" icon={<FolderOpen className="h-3.5 w-3.5" />} onClick={() => { api.revealPaper(ctxMenu.paper.id); setCtxMenu(null); }} />
+              <div className="my-1 h-px bg-slate-100 dark:bg-slate-700" />
+              <MenuItem
+                label="删除 (Delete)"
+                danger
+                icon={<Trash2 className="h-3.5 w-3.5" />}
+                onClick={() => {
+                  const ids = selectedIds.size ? Array.from(selectedIds) : [ctxMenu.paper.id];
+                  setPendingDelete({ kind: 'papers', ids });
+                  setCtxMenu(null);
+                }}
+              />
+            </>
+          )}
+
+          {ctxMenu.kind === 'folder' && (
+            <>
+              <MenuItem label="新建子文件夹" icon={<FolderPlus className="h-3.5 w-3.5" />} onClick={() => { setNewFolderParent(ctxMenu.folder.rel_path); setNewFolderName(''); setCtxMenu(null); }} />
+              <MenuItem label="重命名" icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => { setRenamingFolderRel(ctxMenu.folder.rel_path); setRenameFolderText(ctxMenu.folder.name); setCtxMenu(null); }} />
+              <MenuItem label="在资源管理器中打开" icon={<FolderOpen className="h-3.5 w-3.5" />} onClick={() => { api.revealFolder(ctxMenu.folder.rel_path); setCtxMenu(null); }} />
+              <div className="my-1 h-px bg-slate-100 dark:bg-slate-700" />
+              <MenuItem label="删除文件夹" danger icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => { setPendingDelete({ kind: 'folder', rel: ctxMenu.folder.rel_path, name: ctxMenu.folder.name }); setCtxMenu(null); }} />
+            </>
+          )}
+
+          {ctxMenu.kind === 'blank' && (
+            <>
+              {clipboard && (
+                <MenuItem label={`粘贴 ${clipboard.ids.length} 篇至此 (Ctrl+V)`} icon={<ClipboardPaste className="h-3.5 w-3.5" />} onClick={() => { executePaste(); setCtxMenu(null); }} />
+              )}
+              <MenuItem label="新建文件夹" icon={<FolderPlus className="h-3.5 w-3.5" />} onClick={() => { setNewFolderParent(currentFolder === '__ALL__' ? '' : currentFolder); setNewFolderName(''); setCtxMenu(null); }} />
+              <MenuItem label="导入本地文献" icon={<Upload className="h-3.5 w-3.5" />} onClick={() => { fileInputRef.current?.click(); setCtxMenu(null); }} />
+              <MenuItem label="在资源管理器中打开" icon={<FolderOpen className="h-3.5 w-3.5" />} onClick={() => { api.revealFolder(currentFolder === '__ALL__' ? '' : currentFolder); setCtxMenu(null); }} />
+            </>
+          )}
+        </div>
+      )}
     </div>
+  );
+}
+
+function MenuItem({
+  label,
+  icon,
+  danger,
+  onClick,
+}: {
+  label: string;
+  icon?: React.ReactNode;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex w-full items-center gap-2 px-3 py-1.5 text-left transition hover:bg-slate-100 dark:hover:bg-slate-700 ${
+        danger ? 'text-rose-600 dark:text-rose-400' : 'text-slate-700 dark:text-slate-200'
+      }`}
+    >
+      <span className="w-3.5 shrink-0">{icon}</span>
+      <span className="truncate">{label}</span>
+    </button>
   );
 }

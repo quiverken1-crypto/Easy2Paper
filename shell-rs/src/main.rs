@@ -2,6 +2,7 @@
 
 use std::env;
 use std::fs;
+use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
@@ -18,7 +19,34 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn pick_port() -> u16 {
+fn is_easy2paper_alive(port: u16) -> bool {
+    let addr: SocketAddr = match format!("127.0.0.1:{}", port).parse() {
+        Ok(a) => a,
+        Err(_) => return false,
+    };
+    let mut stream = match TcpStream::connect_timeout(&addr, Duration::from_millis(200)) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
+    let _ = stream.set_write_timeout(Some(Duration::from_millis(250)));
+    if stream
+        .write_all(b"GET /api/health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+        .is_err()
+    {
+        return false;
+    }
+    let mut buf = [0u8; 512];
+    match stream.read(&mut buf) {
+        Ok(n) if n > 0 => {
+            let body = String::from_utf8_lossy(&buf[..n]);
+            body.contains("\"ok\":true") && body.contains("libraryDir")
+        }
+        _ => false,
+    }
+}
+
+fn pick_free_port() -> u16 {
     if TcpListener::bind("127.0.0.1:37891").is_ok() {
         return 37891;
     }
@@ -31,10 +59,9 @@ fn pick_port() -> u16 {
 }
 
 fn wait_for_server(port: u16, timeout: Duration) -> bool {
-    let addr: SocketAddr = format!("127.0.0.1:{}", port).parse().unwrap();
     let start = Instant::now();
     while start.elapsed() < timeout {
-        if TcpStream::connect_timeout(&addr, Duration::from_millis(180)).is_ok() {
+        if is_easy2paper_alive(port) {
             return true;
         }
         std::thread::sleep(Duration::from_millis(120));
@@ -42,10 +69,33 @@ fn wait_for_server(port: u16, timeout: Duration) -> bool {
     false
 }
 
+fn open_url_in_default_browser(url: &str) {
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd.exe");
+        cmd.args(["/c", "start", "", url]).creation_flags(CREATE_NO_WINDOW);
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("xdg-open").arg(url).spawn();
+    }
+}
+
+fn resolve_node_binary() -> PathBuf {
+    let fallback = PathBuf::from(r"C:\Program Files\nodejs\node.exe");
+    if fallback.exists() {
+        return fallback;
+    }
+    PathBuf::from("node")
+}
+
 fn resolve_app_root() -> PathBuf {
     if let Ok(exe) = env::current_exe() {
         if let Some(dir) = exe.parent() {
-            // If launched from shell-rs/target/release, walk up to workspace root containing dist/server/index.js
             if dir.join("dist").join("server").join("index.js").exists() {
                 return dir.to_path_buf();
             }
@@ -69,7 +119,8 @@ fn spawn_node_server(app_root: &PathBuf, port: u16) -> Option<Child> {
     if !entry.exists() {
         return None;
     }
-    let mut cmd = Command::new("node");
+    let node_bin = resolve_node_binary();
+    let mut cmd = Command::new(node_bin);
     cmd.arg("--no-warnings")
         .arg(&entry)
         .current_dir(app_root)
@@ -97,9 +148,15 @@ fn main() {
     let webview_dir = app_root.join("data").join("webview");
     let _ = fs::create_dir_all(&webview_dir);
 
-    let port = pick_port();
-    let mut child = spawn_node_server(&app_root, port);
-    let _ready = wait_for_server(port, Duration::from_secs(10));
+    // Reuse an already-running Easy2Paper server on 37891 without killing it on exit
+    let (port, mut child) = if is_easy2paper_alive(37891) {
+        (37891, None)
+    } else {
+        let p = pick_free_port();
+        let c = spawn_node_server(&app_root, p);
+        let _ready = wait_for_server(p, Duration::from_secs(10));
+        (p, c)
+    };
     let url = format!("http://127.0.0.1:{}", port);
 
     let event_loop = EventLoop::new();
@@ -115,6 +172,12 @@ fn main() {
     let mut webview: Option<WebView> = Some(
         WebViewBuilder::with_web_context(&mut web_context)
             .with_url(&url)
+            .with_new_window_req_handler(|target_url| {
+                if target_url.starts_with("http://") || target_url.starts_with("https://") {
+                    open_url_in_default_browser(&target_url);
+                }
+                false
+            })
             .build(&window)
             .expect("Failed to initialize WebView2"),
     );
@@ -126,7 +189,7 @@ fn main() {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                // Drop WebView before Window and terminate Node server cleanly
+                // Drop WebView before Window and terminate owned Node server cleanly
                 drop(webview.take());
                 kill_child(&mut child);
                 *control_flow = ControlFlow::Exit;

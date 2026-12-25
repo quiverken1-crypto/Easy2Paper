@@ -10,6 +10,7 @@ import { lookupJournalRank } from '../src/core/bridges/rankBridge.js';
 import { getPaths, loadConfig, migrateDataDir } from '../src/core/config.js';
 import { PaperDB } from '../src/core/db.js';
 import { LibraryStorage } from '../src/core/storage.js';
+import { createServerApp } from '../src/server/index.js';
 
 async function createSamplePdf(): Promise<Buffer> {
   const doc = await PDFDocument.create();
@@ -147,6 +148,39 @@ describe('Easy2Paper Core & Portable Vault', () => {
       expect(bibText).toContain(`@article{${zhPaper.cite_key},`);
       expect(formatCitation(zhPaper, 'typst')).toBe(`@${zhPaper.cite_key}`);
 
+      // Reorder sibling folders persists custom sort order
+      storage.createFolder('', 'Alpha');
+      storage.createFolder('', 'Beta');
+      const reordered = storage.reorderFolders('', ['Beta', 'Alpha', '队列与随访']);
+      const rootOrder = reordered.filter((f) => f.parent_rel === '').map((f) => f.name);
+      expect(rootOrder.slice(0, 3)).toEqual(['Beta', 'Alpha', '队列与随访']);
+
+      // Subtree suppression check: suppressing a parent folder suppresses nested child file paths
+      storage.renameFolder('Alpha', 'Alpha2');
+      // Explicitly verify public isSuppressed subtree logic on renamed folder vs untouched sibling
+      expect(storage.isSuppressed(path.join(paths.libraryDir, 'Alpha2', 'sub', 'test.pdf'))).toBe(true);
+      expect(storage.isSuppressed(path.join(paths.libraryDir, 'Gamma', 'sub', 'test.pdf'))).toBe(false);
+
+      // In-place attachFileToExistingPaper upgrades a paid_link record with SHA-256 original backup
+      const metaOnly = storage.createMetadataOnlyPaper('Alpha2', {
+        title: 'Paywalled Paper Upgraded Locally',
+        authors: ['Jane Doe'],
+        year: 2025,
+        journal: 'Lancet',
+        doi: '10.1016/s0140-6736(25)00001-x',
+      });
+      expect(metaOnly.file_rel).toBe('');
+      expect(metaOnly.access_tier).toBe('paid_link');
+
+      const upgraded = storage.attachFileToExistingPaper(metaOnly.id, pdfBuf, 'Lancet2025.pdf', {
+        fileType: 'pdf',
+        accessTier: 'free_oa',
+      });
+      expect(upgraded.id).toBe(metaOnly.id);
+      expect(upgraded.file_rel).toContain('Alpha2/Lancet2025.pdf');
+      expect(upgraded.access_tier).toBe('free_oa');
+      expect(storage.verifyOriginalIntegrity(metaOnly.id).valid).toBe(true);
+
       // Test data directory relocation
       db.close();
       const relocatedDir = path.join(tmpRoot, 'moved_data');
@@ -159,6 +193,56 @@ describe('Easy2Paper Core & Portable Vault', () => {
         fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       } catch {
         // On Windows NTFS, read-only original backups or recently closed SQLite handles may be retained by temp
+      }
+    }
+  });
+});
+
+describe('Easy2Paper HTTP API Guards & Attach Endpoint', () => {
+  it('validates /api/open-external protocol and upgrades papers via /api/papers/:id/attach', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'e2p-api-test-'));
+    const srv = createServerApp(tmpRoot);
+    const server = await new Promise<ReturnType<typeof srv.app.listen>>((resolve) => {
+      const s = srv.app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address();
+    const port = typeof addr === 'object' && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      // Reject non-http protocols on /api/open-external
+      const badResp = await fetch(`${base}/api/open-external`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: 'file:///C:/Windows/win.ini' }),
+      });
+      expect(badResp.status).toBe(400);
+
+      // Create metadata-only paper and attach PDF via multipart API
+      const meta = srv.getStorage().createMetadataOnlyPaper('', {
+        title: 'API Attach Test Paper',
+        authors: ['Alice Smith'],
+        year: 2026,
+      });
+      const pdfBuf = await createSamplePdf();
+      const fd = new FormData();
+      fd.append('file', new Blob([new Uint8Array(pdfBuf)], { type: 'application/pdf' }), 'attached.pdf');
+      const attResp = await fetch(`${base}/api/papers/${meta.id}/attach`, {
+        method: 'POST',
+        body: fd,
+      });
+      expect(attResp.status).toBe(200);
+      const attJson = (await attResp.json()) as { paper: { id: string; file_rel: string; access_tier: string } };
+      expect(attJson.paper.id).toBe(meta.id);
+      expect(attJson.paper.access_tier).toBe('free_oa');
+      expect(attJson.paper.file_rel).toContain('attached.pdf');
+      expect(srv.getStorage().verifyOriginalIntegrity(meta.id).valid).toBe(true);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      await srv.shutdown();
+      try {
+        fs.rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+      } catch {
+        // ignore read-only cleanup on Windows
       }
     }
   });

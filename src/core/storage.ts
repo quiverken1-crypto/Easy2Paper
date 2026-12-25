@@ -68,15 +68,19 @@ export class LibraryStorage {
     this.suppressedPaths.set(key, Date.now() + ttlMs);
   }
 
-  private isSuppressed(absPath: string): boolean {
+  public isSuppressed(absPath: string): boolean {
     const key = path.resolve(absPath).toLowerCase();
-    const until = this.suppressedPaths.get(key);
-    if (!until) return false;
-    if (Date.now() > until) {
-      this.suppressedPaths.delete(key);
-      return false;
+    const now = Date.now();
+    for (const [supKey, until] of this.suppressedPaths.entries()) {
+      if (now > until) {
+        this.suppressedPaths.delete(supKey);
+        continue;
+      }
+      if (key === supKey || key.startsWith(supKey + path.sep)) {
+        return true;
+      }
     }
-    return true;
+    return false;
   }
 
   private resolveLibraryPath(rel: string): string {
@@ -694,6 +698,61 @@ export class LibraryStorage {
     if (!paper.original_rel) return null;
     const abs = path.join(this.db.paths.originalsDir, paper.original_rel);
     return fs.existsSync(abs) ? abs : null;
+  }
+
+  public attachFileToExistingPaper(
+    paperId: string,
+    buf: Buffer,
+    filename: string,
+    options: { fileType?: FileType; accessTier?: PaperRecord['access_tier']; pdfUrl?: string; metaPatch?: Partial<PaperRecord> } = {}
+  ): PaperRecord {
+    const paper = this.db.getPaper(paperId);
+    if (!paper) throw new Error(`Paper not found: ${paperId}`);
+    const folderRel = normalizeRelPath(paper.folder_rel);
+    if (folderRel) this.ensureFolder(folderRel);
+
+    const ext = path.extname(filename).toLowerCase() || '.pdf';
+    const fileType = options.fileType || SUPPORTED_EXTS.get(ext) || 'pdf';
+    const hash = sha256(buf);
+
+    // Replace previous original backup cleanly only if user explicitly attaches/replaces file
+    if (paper.original_rel) {
+      const oldOrig = path.join(this.db.paths.originalsDir, paper.original_rel);
+      if (fs.existsSync(oldOrig)) {
+        makeWritable(oldOrig);
+        fs.rmSync(oldOrig, { force: true });
+      }
+    }
+    const origFilename = `${paper.id}_orig${ext}`;
+    const origAbs = path.join(this.db.paths.originalsDir, origFilename);
+    fs.writeFileSync(origAbs, buf);
+    makeReadOnly(origAbs);
+
+    // Remove previous working copy if replacing
+    if (paper.file_rel) {
+      const oldLib = this.resolveLibraryPath(paper.file_rel);
+      if (fs.existsSync(oldLib)) {
+        this.suppress(oldLib);
+        fs.rmSync(oldLib, { force: true });
+      }
+    }
+
+    const targetDir = this.resolveLibraryPath(folderRel);
+    fs.mkdirSync(targetDir, { recursive: true });
+    const targetAbs = uniqueFilePath(targetDir, filename);
+    this.suppress(targetAbs);
+    fs.writeFileSync(targetAbs, buf);
+    const fileRel = normalizeRelPath(path.relative(this.db.paths.libraryDir, targetAbs));
+
+    return this.db.updatePaper(paper.id, {
+      ...(options.metaPatch || {}),
+      file_rel: fileRel,
+      original_rel: origFilename,
+      original_sha256: hash,
+      file_type: fileType,
+      access_tier: options.accessTier || (fileType === 'html' ? 'free_web' : 'free_oa'),
+      ...(options.pdfUrl ? { pdf_url: options.pdfUrl } : {}),
+    })!;
   }
 
   public verifyOriginalIntegrity(paperId: string): { valid: boolean; expected: string; actual: string } {
