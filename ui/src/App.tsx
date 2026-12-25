@@ -71,8 +71,16 @@ export default function App() {
   useEffect(() => {
     reloadAll();
     const es = new EventSource('/api/events');
-    es.addEventListener('library_changed', () => {
+    es.addEventListener('library_changed', (ev) => {
       reloadAll();
+      try {
+        const data = JSON.parse((ev as MessageEvent).data) as { event?: string };
+        if (data.event === 'captured') {
+          notify('已自动捕获 PDF 入库并备份只读原件');
+        }
+      } catch {
+        // ignore parse errors
+      }
     });
     return () => es.close();
   }, [reloadAll]);
@@ -108,7 +116,18 @@ export default function App() {
       const dst = currentFolder === '__ALL__' ? '' : currentFolder;
       const out = await api.fetchPaper(input, dst);
       setQuickInput('');
-      notify(out.message);
+      if (out.needs_browser_capture && out.paper.pdf_url) {
+        notify(out.message, {
+          label: '浏览器捕获下载',
+          onClick: () => {
+            if (!api.openInAppCapture(out.paper.id, out.paper.pdf_url, out.paper.title)) {
+              api.openExternal(out.paper.pdf_url);
+            }
+          },
+        });
+      } else {
+        notify(out.message);
+      }
       await reloadAll();
       handleOpenPaper(out.paper);
     } catch (err) {

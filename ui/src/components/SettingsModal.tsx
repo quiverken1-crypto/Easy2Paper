@@ -166,6 +166,14 @@ export function SettingsModal({
             </div>
           </section>
 
+          {/* Browser Connector Extension */}
+          <section className="space-y-2 border-t border-slate-200 pt-4 dark:border-slate-800">
+            <div className="font-semibold text-slate-800 dark:text-slate-200">Chrome / Edge 浏览器捕获扩展（类 Zotero Connector）</div>
+            <p className="leading-relaxed text-slate-600 dark:text-slate-400">
+              针对启用了 Cloudflare 验证或校园网登录墙的免费/订阅论文，打开 <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">edge://extensions</code> 或 <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">chrome://extensions</code> → 开启「开发者模式」→ 「加载解压缩的扩展」选择软件目录下的 <code className="rounded bg-slate-100 px-1 dark:bg-slate-800">browser-extension</code> 文件夹即可一键捕获入库。
+            </p>
+          </section>
+
           {/* Translation */}
           <section className="space-y-2.5 border-t border-slate-200 pt-4 dark:border-slate-800">
             <div className="font-semibold text-slate-800 dark:text-slate-200">翻译引擎（默认免费直连，可升级 OpenAI / DeepL）</div>

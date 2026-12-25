@@ -616,19 +616,41 @@ export function PaperReader({
                 casTop={paper.cas_top}
                 chineseCore={paper.chinese_core}
                 accessTier={paper.access_tier}
+                hasFile={Boolean(paper.file_rel)}
               />
               <h1 className="mt-3 text-lg font-bold text-slate-900 dark:text-slate-100">{paper.title}</h1>
               <div className="mt-1 text-xs text-slate-500">
                 {paper.authors.join(', ')} · {paper.journal} · {paper.year}
               </div>
               {paper.abstract && <p className="mt-4 text-sm leading-relaxed text-slate-700 dark:text-slate-300">{paper.abstract}</p>}
+              {paper.access_tier === 'free_oa' && paper.pdf_url && (
+                <div className="mt-4 rounded-lg border border-cyan-200 bg-cyan-50/70 p-3 text-xs text-cyan-900 dark:border-cyan-800 dark:bg-cyan-950/40 dark:text-cyan-200">
+                  已找到免费开放 PDF（出版商启用了浏览器验证，脚本无法直下）。点击下方「内置浏览器捕获下载」，在弹出的窗口中下载完成后将自动入库并直接打开阅读。
+                </div>
+              )}
               <div className="mt-5 flex flex-wrap items-center gap-2.5">
+                {paper.pdf_url && (
+                  <button
+                    onClick={() => {
+                      const launched = api.openInAppCapture(paper.id, paper.pdf_url, paper.title);
+                      if (launched) {
+                        notify('已打开内置捕获浏览器，下载完成后将自动入库并刷新本页');
+                      } else {
+                        openUrlSafe(paper.pdf_url);
+                        notify('已在系统浏览器打开 PDF（下载后可点「附加 PDF」或拖入软件）');
+                      }
+                    }}
+                    className="badge-nowrap inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700"
+                  >
+                    <Download className="h-3.5 w-3.5" /> 内置浏览器捕获下载 PDF
+                  </button>
+                )}
                 {paper.url && (
                   <button
                     onClick={() => openUrlSafe(paper.url)}
                     className="badge-nowrap inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
                   >
-                    <ExternalLink className="h-3.5 w-3.5" /> 打开原文网页阅读 / 机构下载
+                    <ExternalLink className="h-3.5 w-3.5" /> 打开原文网页
                   </button>
                 )}
                 <button

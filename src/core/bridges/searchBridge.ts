@@ -56,16 +56,19 @@ export async function searchEuropePMC(query: string, limit: number): Promise<Sea
     const journal = String(it.journalTitle || journalObj.title || '');
     const issn = String(journalObj.issn || '');
     const fullTextUrls = ((it.fullTextUrlList as { fullTextUrl?: Array<{ documentStyle?: string; availabilityCode?: string; url?: string }> })?.fullTextUrl || []);
-    const oaPdfEntry = fullTextUrls.find(
-      (u) => u.documentStyle === 'pdf' && (u.availabilityCode === 'OA' || u.availabilityCode === 'F')
+    const oaPdfEntries = fullTextUrls.filter(
+      (u) => u.documentStyle === 'pdf' && (u.availabilityCode === 'OA' || u.availabilityCode === 'F') && u.url
     );
-    const pdfUrl = oaPdfEntry?.url
-      ? oaPdfEntry.url
-      : pmcid && String(it.isOpenAccess || '').toUpperCase() === 'Y'
-      ? `https://europepmc.org/backend/ptpmcrender.fcgi?accid=${pmcid}&blobtype=pdf`
-      : '';
+    // Prefer non-europepmc publisher PDF URLs (europepmc often serves Cloudflare challenges to non-browser clients)
+    const directPublisherPdf = oaPdfEntries.find((u) => !/europepmc\.org/i.test(u.url || ''))?.url || '';
+    const pdfUrl =
+      directPublisherPdf ||
+      oaPdfEntries[0]?.url ||
+      (pmcid && String(it.isOpenAccess || '').toUpperCase() === 'Y'
+        ? `https://europepmc.org/backend/ptpmcrender.fcgi?accid=${pmcid}&blobtype=pdf`
+        : '');
     const webUrl = pmcid
-      ? `https://europepmc.org/article/PMC/${pmcid}`
+      ? `https://pmc.ncbi.nlm.nih.gov/articles/${pmcid}/`
       : pmid
       ? `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`
       : doi
@@ -75,7 +78,7 @@ export async function searchEuropePMC(query: string, limit: number): Promise<Sea
     const authors = authorStr
       ? authorStr.split(/,\s*/).map((a) => a.replace(/\.$/, '').trim()).filter(Boolean)
       : [];
-    const isOA = String(it.isOpenAccess || '').toUpperCase() === 'Y' || Boolean(pdfUrl);
+    const isOA = String(it.isOpenAccess || '').toUpperCase() === 'Y' || oaPdfEntries.length > 0;
     const hasFreeWeb = Boolean(pmcid) || fullTextUrls.some((u) => u.availabilityCode === 'F' || u.availabilityCode === 'OA');
 
     return {
@@ -121,13 +124,21 @@ export async function searchOpenAlex(query: string, limit: number, config: AppCo
     const oaId = String(it.id || '').replace('https://openalex.org/', '');
     const ids = (it.ids as Record<string, string> | undefined) || {};
     const pmid = ids.pmid ? ids.pmid.replace(/^https?:\/\/pubmed\.ncbi\.nlm\.nih\.gov\//i, '').replace(/\/$/, '') : '';
-    const pmcid = ids.pmcid ? ids.pmcid.replace(/^https?:\/\/www\.ncbi\.nlm\.nih\.gov\/pmc\/articles\//i, '').replace(/\/$/, '') : '';
+    const pmcidMatch = String(ids.pmcid || '').match(/(?:pmc)?(\d{5,})/i);
+    const pmcid = pmcidMatch ? `PMC${pmcidMatch[1]}` : '';
     const loc = (it.best_oa_location as Record<string, unknown> | null) || null;
+    const allLocs = (it.locations as Array<Record<string, unknown>> | undefined) || [];
     const primaryLoc = (it.primary_location as Record<string, unknown> | null) || null;
     const src = ((primaryLoc?.source || loc?.source) as Record<string, unknown> | undefined) || {};
     const journal = String(src.display_name || '');
     const issn = Array.isArray(src.issn) ? String(src.issn[0] || '') : String(src.issn_l || '');
-    const pdfUrl = String(loc?.pdf_url || '');
+    const allPdfUrls = [
+      String(loc?.pdf_url || ''),
+      ...allLocs.map((l) => String(l.pdf_url || '')),
+    ].filter(Boolean);
+    const preferredPdf =
+      allPdfUrls.find((u) => !/europepmc\.org|pmc\.ncbi\.nlm\.nih\.gov/i.test(u)) || allPdfUrls[0] || '';
+    const pdfUrl = preferredPdf;
     const landingUrl = String(loc?.landing_page_url || primaryLoc?.landing_page_url || (doi ? `https://doi.org/${doi}` : ''));
     const biblio = (it.biblio as Record<string, string> | undefined) || {};
     const authorships = (it.authorships as Array<{ author?: { display_name?: string } }>) || [];

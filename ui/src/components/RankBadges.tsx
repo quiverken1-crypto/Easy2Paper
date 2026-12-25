@@ -7,6 +7,7 @@ export function RankBadges({
   casTop,
   chineseCore,
   accessTier,
+  hasFile,
 }: {
   impactFactor?: number | null;
   jcrQuartile?: string;
@@ -14,6 +15,7 @@ export function RankBadges({
   casTop?: boolean;
   chineseCore?: string;
   accessTier?: AccessTier;
+  hasFile?: boolean;
 }) {
   const casStyle =
     casDivision === '1区'
@@ -30,6 +32,8 @@ export function RankBadges({
       : jcrQuartile === 'Q2'
       ? 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800'
       : 'bg-slate-100 text-slate-600 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700';
+
+  const isPendingOa = accessTier === 'free_oa' && hasFile === false;
 
   return (
     <div className="flex flex-wrap items-center gap-1.5">
@@ -54,7 +58,12 @@ export function RankBadges({
           {chineseCore.split('/')[0].trim()}
         </span>
       )}
-      {accessTier === 'free_oa' && (
+      {isPendingOa && (
+        <span className="badge-nowrap inline-flex items-center rounded-md border border-cyan-200 bg-cyan-50 px-1.5 py-0.5 text-[11px] font-medium text-cyan-700 dark:border-cyan-800 dark:bg-cyan-950/50 dark:text-cyan-300">
+          OA 待捕获
+        </span>
+      )}
+      {accessTier === 'free_oa' && !isPendingOa && (
         <span className="badge-nowrap inline-flex items-center rounded-md border border-emerald-200 bg-emerald-50/70 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300">
           OA PDF
         </span>

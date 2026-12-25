@@ -1,4 +1,5 @@
 import cors from 'cors';
+import chokidar from 'chokidar';
 import express, { type Request, type Response } from 'express';
 import multer from 'multer';
 import { execFile } from 'node:child_process';
@@ -81,6 +82,54 @@ export function createServerApp(appRootOverride?: string) {
     broadcast('library_changed', { event, relPath, ts: Date.now() });
   });
 
+  // Watch data/inbox/ for auto-captured PDFs from the in-app WebView2 browser window or user drops
+  let inboxWatcher = chokidar.watch(paths.inboxDir, {
+    ignoreInitial: true,
+    depth: 1,
+    awaitWriteFinish: { stabilityThreshold: 450, pollInterval: 100 },
+  });
+  const handleInboxFile = (absFile: string) => {
+    try {
+      if (!fs.existsSync(absFile)) return;
+      const baseName = path.basename(absFile);
+      if (baseName.startsWith('.') || /\.(crdownload|part|tmp)$/i.test(baseName)) return;
+      const ext = path.extname(baseName).toLowerCase();
+      if (!/\.(pdf|html|htm|md|txt)$/i.test(ext)) return;
+
+      const buf = fs.readFileSync(absFile);
+      if (ext === '.pdf' && (buf.length < 100 || buf.subarray(0, 5).toString('ascii') !== '%PDF-')) {
+        return;
+      }
+
+      const m = baseName.match(/^(p_[A-Za-z0-9_-]+)__(.+)$/);
+      if (m) {
+        const paperId = m[1];
+        const cleanName = m[2];
+        const existingPaper = db.getPaper(paperId);
+        if (existingPaper) {
+          storage.attachFileToExistingPaper(existingPaper.id, buf, cleanName, {
+            fileType: ext === '.pdf' ? 'pdf' : ext === '.html' || ext === '.htm' ? 'html' : 'txt',
+            accessTier: ext === '.pdf' ? 'free_oa' : 'free_web',
+          });
+          fs.rmSync(absFile, { force: true });
+          maybeAutoSyncBib();
+          broadcast('library_changed', { event: 'captured', paperId: existingPaper.id, ts: Date.now() });
+          return;
+        }
+      }
+
+      const ingested = storage.ingestBuffer(buf, baseName, '', {
+        access_tier: ext === '.pdf' ? 'free_oa' : 'free_web',
+      });
+      fs.rmSync(absFile, { force: true });
+      maybeAutoSyncBib();
+      broadcast('library_changed', { event: 'captured', paperId: ingested.id, ts: Date.now() });
+    } catch {
+      // ignore transient fs errors while browser finalizes download
+    }
+  };
+  inboxWatcher.on('add', handleInboxFile);
+
   const maybeAutoSyncBib = () => {
     if (config.autoSyncBib && config.bibSyncTarget) {
       try {
@@ -108,6 +157,7 @@ export function createServerApp(appRootOverride?: string) {
       version: '0.1.0',
       dataDir: paths.dataDir,
       libraryDir: paths.libraryDir,
+      inboxDir: paths.inboxDir,
       paperCount: db.countPapers(),
     });
   });
@@ -374,6 +424,98 @@ export function createServerApp(appRootOverride?: string) {
       return;
     }
     res.sendFile(abs);
+  });
+
+  // ---- Browser Connector Ingest (Zotero-style Chrome/Edge Extension) ----
+  app.post('/api/papers/browser-ingest', upload.single('file'), async (req, res) => {
+    try {
+      const f = req.file as Express.Multer.File | undefined;
+      const paperId = String(req.body?.paperId || '').trim();
+      const doi = String(req.body?.doi || '').replace(/^https?:\/\/(dx\.)?doi\.org\//i, '').trim().toLowerCase();
+      const title = String(req.body?.title || '').trim();
+      const url = String(req.body?.url || '').trim();
+      const folder = String(req.body?.folder || '').trim();
+
+      let pdfBuf: Buffer | null = null;
+      let filename = 'captured.pdf';
+      if (f) {
+        const decodedName = Buffer.from(f.originalname, 'latin1').toString('utf8');
+        filename = /[\ufffd]/.test(decodedName) ? f.originalname : decodedName;
+        pdfBuf = f.buffer;
+      } else if (typeof req.body?.pdfBase64 === 'string' && req.body.pdfBase64.length > 200) {
+        const clean = req.body.pdfBase64.replace(/^data:application\/pdf;base64,/, '');
+        pdfBuf = Buffer.from(clean, 'base64');
+        filename = `${(title || 'captured').replace(/[<>:"/\\|?*]/g, ' ').slice(0, 70).trim() || 'captured'}.pdf`;
+      }
+
+      if (pdfBuf && (pdfBuf.length < 100 || pdfBuf.subarray(0, 5).toString('ascii') !== '%PDF-')) {
+        res.status(400).json({ error: 'Uploaded content is not a valid PDF file' });
+        return;
+      }
+
+      // Check existing by paperId or DOI
+      const existing =
+        (paperId ? db.getPaper(paperId) : null) ||
+        (doi ? db.findPaperByIdentifier({ doi }) : null);
+
+      if (pdfBuf && existing) {
+        const upgraded = storage.attachFileToExistingPaper(existing.id, pdfBuf, filename, {
+          fileType: 'pdf',
+          accessTier: 'free_oa',
+          metaPatch: {
+            ...(title && !existing.title ? { title } : {}),
+            ...(url && !existing.url ? { url } : {}),
+            ...(doi && !existing.doi ? { doi } : {}),
+          },
+        });
+        maybeAutoSyncBib();
+        broadcast('library_changed', { event: 'captured', paperId: upgraded.id, ts: Date.now() });
+        res.json({ ok: true, upgraded: true, paper: upgraded });
+        return;
+      }
+
+      if (pdfBuf) {
+        // Enrich metadata via DOI/URL if available, else ingest directly with provided title
+        let metaPaper = null;
+        if (doi || url) {
+          const outcome = await fetchPaperByInput(db, storage, config, doi || url, {
+            folder,
+            hints: { title, doi, url, pdf_url: '' },
+          });
+          metaPaper = storage.attachFileToExistingPaper(outcome.paper.id, pdfBuf, filename, {
+            fileType: 'pdf',
+            accessTier: 'free_oa',
+          });
+        } else {
+          metaPaper = storage.ingestBuffer(pdfBuf, filename, folder, {
+            title: title || path.basename(filename, path.extname(filename)),
+            url,
+            doi,
+            access_tier: 'free_oa',
+            file_type: 'pdf',
+          });
+        }
+        maybeAutoSyncBib();
+        broadcast('library_changed', { event: 'captured', paperId: metaPaper.id, ts: Date.now() });
+        res.status(201).json({ ok: true, upgraded: false, paper: metaPaper });
+        return;
+      }
+
+      // Fallback: no PDF bytes sent -> run normal OA fetch waterfall
+      if (!doi && !url) {
+        res.status(400).json({ error: 'Provide either a PDF file/pdfBase64, doi, or url' });
+        return;
+      }
+      const outcome = await fetchPaperByInput(db, storage, config, doi || url, {
+        folder,
+        hints: { title, doi, url },
+      });
+      maybeAutoSyncBib();
+      broadcast('library_changed', { event: 'fetch', paperId: outcome.paper.id, ts: Date.now() });
+      res.json({ ok: true, upgraded: false, ...outcome });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
   });
 
   app.post('/api/papers/:id/attach', upload.single('file'), (req, res) => {
@@ -798,6 +940,7 @@ export function createServerApp(appRootOverride?: string) {
     getConfig: () => config,
     getPaths: () => paths,
     shutdown: async () => {
+      await inboxWatcher.close();
       await storage.stopWatcher();
       db.close();
     },

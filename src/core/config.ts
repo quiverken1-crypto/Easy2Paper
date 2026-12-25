@@ -27,6 +27,7 @@ export interface RuntimePaths {
   annotationsDir: string;
   snippetsDir: string;
   exportsDir: string;
+  inboxDir: string;
   webviewDir: string;
   dbPath: string;
   configPath: string;
@@ -85,6 +86,7 @@ export function getPaths(appRootOverride?: string): RuntimePaths {
     annotationsDir: path.join(dataDir, 'annotations'),
     snippetsDir: path.join(dataDir, 'snippets'),
     exportsDir: path.join(dataDir, 'exports'),
+    inboxDir: path.join(dataDir, 'inbox'),
     webviewDir: path.join(dataDir, 'webview'),
     dbPath: path.join(dataDir, 'e2p.sqlite'),
     configPath: path.join(dataDir, 'config.json'),
@@ -101,6 +103,7 @@ export function ensureDataDirs(paths: RuntimePaths): void {
     paths.annotationsDir,
     paths.snippetsDir,
     paths.exportsDir,
+    paths.inboxDir,
     paths.webviewDir,
   ];
   for (const d of dirs) {

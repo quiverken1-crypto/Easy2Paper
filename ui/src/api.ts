@@ -123,14 +123,28 @@ export const api = {
     return req<{ results: SearchResult[]; errors: Record<string, string> }>(`/api/search?${qs.toString()}`);
   },
   fetchPaper: (input: string, folder: string, hints?: Record<string, unknown>) =>
-    req<{ paper: PaperRecord; access_tier: string; downloaded: boolean; message: string; web_url: string; proxy_url?: string }>(
-      '/api/fetch',
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ input, folder, hints }),
-      }
-    ),
+    req<{
+      paper: PaperRecord;
+      access_tier: string;
+      downloaded: boolean;
+      message: string;
+      web_url: string;
+      proxy_url?: string;
+      needs_browser_capture?: boolean;
+      candidate_pdf_urls?: string[];
+    }>('/api/fetch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ input, folder, hints }),
+    }),
+  openInAppCapture: (paperId: string, url: string, title: string): boolean => {
+    const w = window as unknown as { ipc?: { postMessage: (msg: string) => void } };
+    if (w.ipc && typeof w.ipc.postMessage === 'function') {
+      w.ipc.postMessage(JSON.stringify({ action: 'open_capture', paperId, url, title }));
+      return true;
+    }
+    return false;
+  },
 
   listAnnotations: (paperId: string) => req<{ items: AnnotationItem[] }>(`/api/papers/${paperId}/annotations`),
   addAnnotation: (paperId: string, body: { page: number; kind: AnnotationKind; color: string; payload: Record<string, unknown> }) =>

@@ -120,6 +120,9 @@ export function DiscoverPanel({
         prev.map((x) => (x.key === r.key ? { ...x, in_library: true, library_paper_id: out.paper.id } : x))
       );
       onImported();
+      if (out.needs_browser_capture && out.paper) {
+        onOpenPaper(out.paper);
+      }
     } catch (err) {
       notify(`入库失败: ${(err as Error).message}`);
     } finally {

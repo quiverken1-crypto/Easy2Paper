@@ -63,6 +63,7 @@
 ```
 
 ## 可选外部增强挂载
+- **浏览器一键捕获扩展（类 Zotero Connector）**：针对启用了 Cloudflare 验证或校园网登录墙的免费/订阅 PDF，打开 `edge://extensions` 或 `chrome://extensions` → 开启「开发者模式」→ 加载解压缩的扩展 → 选择本目录下的 `browser-extension` 文件夹。也可直接在 `Easy2Paper.exe` 内点击「内置浏览器捕获下载 PDF」，下载完成后会自动落入 `data/inbox/` 并秒级入库。
 - **整页保留公式双语对照**：`uv tool install pdf2zh`（安装后阅读器内「整页对照(PDF2zh)」按钮自动激活）。
 - **全量中科院分区**：在左下角「设置」中填入 `easyScholar` SecretKey。
 

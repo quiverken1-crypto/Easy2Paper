@@ -236,6 +236,50 @@ describe('Easy2Paper HTTP API Guards & Attach Endpoint', () => {
       expect(attJson.paper.access_tier).toBe('free_oa');
       expect(attJson.paper.file_rel).toContain('attached.pdf');
       expect(srv.getStorage().verifyOriginalIntegrity(meta.id).valid).toBe(true);
+
+      // Browser Connector endpoint: /api/papers/browser-ingest upgrades existing paper by DOI
+      const metaByDoi = srv.getStorage().createMetadataOnlyPaper('', {
+        title: 'Connector Upgrade Paper',
+        authors: ['Bob Lee'],
+        year: 2026,
+        doi: '10.9999/easy2paper-connector-test',
+        access_tier: 'free_oa',
+      });
+      const biResp = await fetch(`${base}/api/papers/browser-ingest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          doi: '10.9999/easy2paper-connector-test',
+          pdfBase64: pdfBuf.toString('base64'),
+        }),
+      });
+      expect(biResp.status).toBe(200);
+      const biJson = (await biResp.json()) as { ok: boolean; upgraded: boolean; paper: { id: string; file_rel: string } };
+      expect(biJson.ok).toBe(true);
+      expect(biJson.upgraded).toBe(true);
+      expect(biJson.paper.id).toBe(metaByDoi.id);
+      expect(biJson.paper.file_rel).toBeTruthy();
+
+      // data/inbox/ auto-capture watcher: drop <paperId>__captured.pdf and assert auto-attach + cleanup
+      const inboxTarget = srv.getStorage().createMetadataOnlyPaper('', {
+        title: 'Inbox Capture Paper',
+        authors: ['Cara Wu'],
+        year: 2026,
+        access_tier: 'free_oa',
+      });
+      const inboxFile = path.join(srv.getPaths().inboxDir, `${inboxTarget.id}__captured.pdf`);
+      fs.writeFileSync(inboxFile, pdfBuf);
+      // Wait for chokidar awaitWriteFinish
+      let capturedOk = false;
+      for (let i = 0; i < 30; i++) {
+        await new Promise((r) => setTimeout(r, 150));
+        const p = srv.getDb().getPaper(inboxTarget.id);
+        if (p?.file_rel && !fs.existsSync(inboxFile)) {
+          capturedOk = true;
+          break;
+        }
+      }
+      expect(capturedOk).toBe(true);
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
       await srv.shutdown();

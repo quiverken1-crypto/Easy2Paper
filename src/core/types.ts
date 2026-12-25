@@ -145,6 +145,8 @@ export interface FetchOutcome {
   message: string;
   web_url: string;
   proxy_url?: string;
+  needs_browser_capture?: boolean;
+  candidate_pdf_urls?: string[];
 }
 
 export interface AnnotationItem {

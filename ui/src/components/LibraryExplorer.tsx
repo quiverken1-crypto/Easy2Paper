@@ -1010,6 +1010,7 @@ export function LibraryExplorer({
                       casTop={p.cas_top}
                       chineseCore={p.chinese_core}
                       accessTier={p.access_tier}
+                      hasFile={Boolean(p.file_rel)}
                     />
 
                     <div className="mt-auto flex items-center justify-between border-t border-slate-100 pt-2 text-[11px] dark:border-slate-800">
