@@ -155,8 +155,8 @@ async function tryPmcAwsS3Pdf(pmcid: string): Promise<{ buffer: Buffer; s3Url: s
     if (!anyPdfKey) return null;
 
     const s3Url = `https://pmc-oa-opendata.s3.amazonaws.com/${anyPdfKey}`;
-    const pdfResp = await fetch(s3Url, { signal: AbortSignal.timeout(25000) });
-    if (!pdfResp.ok) return null;
+    const pdfResp = await fetch(s3Url, { signal: AbortSignal.timeout(60000) });
+    if (!pdfResp.ok) return { buffer: Buffer.alloc(0), s3Url };
     const buf = Buffer.from(await pdfResp.arrayBuffer());
     if (buf.length > 100 && buf.subarray(0, 5).toString('ascii') === '%PDF-') {
       return { buffer: buf, s3Url };
@@ -768,7 +768,7 @@ export async function fetchPaperByInput(
   draft.pmcid = normalizePmcid(draft.pmcid);
   if (draft.pmcid) {
     const s3Res = await tryPmcAwsS3Pdf(draft.pmcid);
-    if (s3Res) {
+    if (s3Res && s3Res.buffer.length > 100) {
       const paper = saveDownloaded(s3Res.buffer, '.pdf', 'free_oa', s3Res.s3Url);
       return {
         paper,
@@ -777,6 +777,8 @@ export async function fetchPaperByInput(
         message: `已通过 PMC AWS S3 官方开放数据直下免费 PDF（${draft.pmcid}）并备份只读原件`,
         web_url: finalWebUrl,
       };
+    } else if (s3Res?.s3Url) {
+      pushUnique(draft.pdf_candidates, s3Res.s3Url);
     }
   }
 
